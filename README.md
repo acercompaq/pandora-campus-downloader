@@ -56,6 +56,21 @@ npm run dev -- "https://www.pandoracampus.it/doi/10.978.8815/415073/_11_9"
 
 This skips the books library and opens the book directly.
 
+**Options** (add them after `--`):
+
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `--show` | off | Show the Chrome window (the browser is hidden by default) |
+| `--concurrency N` | 2 | How many reader tabs work at the same time |
+| `--attempts N` | 4 | Attempts per section before giving up (pauses of 2s, 4s, 8s...) |
+| `--force` | off | Download again sections whose PDF already exists |
+
+Example: `npm run dev -- "https://www.pandoracampus.it/doi/..." --concurrency 3`
+
+**Resuming:** if a run stops or some sections fail, run the same command again:
+sections whose PDF already exists are skipped, so only the missing ones are fetched.
+The clean HTML of every section is also kept in `downloads/<book>/html/`.
+
 **Output Structure:**
 
 ```
@@ -231,8 +246,8 @@ npm run merge downloads/10_978_8815_415073
 
 **Browser Issues:**
 
-- The browser runs in non-headless mode by default for debugging
-- Close any existing browser instances before running
+- The browser is hidden by default; pass `--show` to watch it while debugging
+- If the PC is slow or sections time out, lower `--concurrency` to 1
 - Update Puppeteer if compatibility issues occur
 
 ### Error Recovery
