@@ -48,7 +48,23 @@ export interface BookState {
   order: string[]; // unit ids in reading order
   complete: boolean;
   images: Record<string, string>; // remote src -> local file name
+  boxes?: string[]; // ids of the boxed insets ("Dubbi grammaticali", ...) already saved
   updatedAt: string;
+}
+
+/**
+ * Boxed insets are sent as a placeholder (title only) whose onclick opens
+ * the full box: <div class="highlight-box" onclick="gotourl('doi/<doi>/<boxId>')">.
+ * The box itself comes from the same fetch request, with its own id.
+ */
+export function boxIdsIn(content: string): string[] {
+  const ids: string[] = [];
+  for (const m of content.matchAll(/<div\b[^>]*class="[^"]*highlight-box[^"]*"[^>]*>/gi)) {
+    const target = m[0].match(/gotourl\('([^']+)'\)/i)?.[1];
+    const id = target ? target.split("/").pop() : m[0].match(/\sid="([^"]+)"/)?.[1];
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
 }
 
 class SessionError extends Error {}
@@ -294,9 +310,9 @@ export async function downloadBook(
     }
   }
 
-  if (state.complete) {
+  const alreadyComplete = state.complete;
+  if (alreadyComplete) {
     console.log(`⏭️  "${state.title}" is already fully downloaded (use --force to download it again)`);
-    return { bookDir, state };
   } else if (state.order.length > 0) {
     console.log(`↻ Resuming "${state.title}" from section ${state.order.length + 1}`);
   }
@@ -371,6 +387,38 @@ export async function downloadBook(
     }
   };
 
+  // --- Boxed insets: fetched separately, kept outside the reading order ------
+  const fetchBoxes = async () => {
+    const done = new Set(state!.boxes ?? []);
+    const todo: string[] = [];
+    for (const uid of state!.order) {
+      const u = loadUnit(bookDir, uid);
+      if (u) for (const id of boxIdsIn(u.content)) if (!done.has(id) && !todo.includes(id)) todo.push(id);
+    }
+    if (todo.length === 0) return;
+    console.log(`📦 Fetching ${todo.length} boxed insets (e.g. "Dubbi grammaticali")...`);
+    for (const id of todo) {
+      try {
+        const box = await fetchUnit(id);
+        box.idDocbook = id; // keep the id the placeholder refers to
+        const { content, ...meta } = box;
+        fs.writeFileSync(unitPath(bookDir, id), JSON.stringify({ ...meta, content }), "utf8");
+        await downloadImages(box);
+        state!.boxes = [...(state!.boxes ?? []), id];
+        saveState(bookDir, state!);
+        console.log(`✓ Box ${state!.boxes.length}/${done.size + todo.length}: ${id}`);
+      } catch (error) {
+        console.warn(`   ⚠️  box ${id} not downloaded: ${error instanceof Error ? error.message : error}`);
+      }
+      await sleep(150);
+    }
+  };
+
+  if (alreadyComplete) {
+    await fetchBoxes();
+    return { bookDir, state };
+  }
+
   const firstTocId = flattenToc(state.toc).find((n) => n.idDocbook)?.idDocbook || startId;
   if (state.order.length === 0) {
     await walk(firstTocId);
@@ -416,6 +464,8 @@ export async function downloadBook(
     if (added > 0) ids = knownIds();
     else ids.add(target); // already covered under another id
   }
+
+  await fetchBoxes();
 
   state.complete = true;
   saveState(bookDir, state);

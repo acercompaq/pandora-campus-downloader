@@ -9,7 +9,7 @@ import * as fs from "fs";
 import * as path from "path";
 import JSZip from "jszip";
 import { PDFDocument } from "pdf-lib";
-import { BookState, TocNode, Unit, loadState, loadUnit } from "./book-api";
+import { BookState, TocNode, Unit, boxIdsIn, loadState, loadUnit } from "./book-api";
 import { launchBrowser, positionalArgs } from "./downloader";
 
 export type OutputFormat = "epub" | "pdf";
@@ -45,7 +45,20 @@ p { margin: 0 0 0.6em; text-align: justify; }
 blockquote.corpominore, .corpominore { font-size: 0.93em; margin: 0.8em 0 0.8em 2em; }
 .tabellacorpo, .tabellatestatina { margin: 0; text-align: left; }
 .beginpage-side { display: block; text-align: right; font-size: 0.7em; color: #999; margin: 0; }
-.end-of-page { display: none; }
+.end-of-page, .aside-clear, .highlight-box-action { display: none; }
+.strong { font-weight: bold; }
+.maiuscolo { text-transform: uppercase; }
+.sup { vertical-align: super; font-size: 0.7em; line-height: 0; }
+.sub { vertical-align: sub; font-size: 0.7em; line-height: 0; }
+.sopratitolo { text-transform: uppercase; font-size: 0.9em; }
+/* In-depth notes: smaller, with a rule on the left as in the printed book */
+.evidenziato { font-size: 0.93em; border-left: 1px solid #444; padding-left: 0.8em; margin: 0.8em 0; }
+/* Boxed insets ("Dubbi grammaticali", ...) */
+aside.highlight-box { border: 1px solid #444; padding: 0.6em 1em; margin: 1.2em 0; page-break-inside: avoid; break-inside: avoid; }
+aside.highlight-box h1, .highlight-box-title { font-size: 1em; text-transform: uppercase; text-align: center; letter-spacing: 0.05em; margin: 0.2em 0 0.6em; }
+.testobox { margin: 0.15em 0; text-align: left; }
+/* Cross-references ("cfr. IV.5a") look like the printed text but stay clickable */
+a[href] { color: inherit; text-decoration: none; }
 img { max-width: 100%; height: auto; }
 figure { margin: 1em 0; text-align: center; }
 figcaption { font-size: 0.85em; font-style: italic; }
@@ -129,10 +142,24 @@ function prepare(bookDir: string): Prepared {
 
   const units: Unit[] = [];
   const fileOf = new Map<string, string>();
-  state.order.forEach((id, i) => {
-    const u = loadUnit(bookDir, id);
-    if (!u) return;
-    const file = `u${String(i + 1).padStart(4, "0")}.xhtml`;
+  let missingBoxes = 0;
+  for (const id of state.order) {
+    const loaded = loadUnit(bookDir, id);
+    if (!loaded) continue;
+    const u = { ...loaded };
+    const file = `u${String(units.length + 1).padStart(4, "0")}.xhtml`;
+
+    // Attach the boxed insets this section refers to; toXhtml() moves each
+    // one into the place of its title-only placeholder
+    for (const boxId of boxIdsIn(u.content)) {
+      const box = loadUnit(bookDir, boxId);
+      if (!box) {
+        missingBoxes++;
+        continue;
+      }
+      u.content += `<div class="pc-box-source" data-box-id="${boxId.replace(/"/g, "&quot;")}">${box.content}</div>`;
+    }
+
     units.push(u);
     for (const key of [u.idDocbook, u.idDocbookSection, u.idSectionUnit]) {
       if (key && !fileOf.has(key)) fileOf.set(key, file);
@@ -140,7 +167,10 @@ function prepare(bookDir: string): Prepared {
     for (const m of u.content.matchAll(/\sid="([^"]+)"/g)) {
       if (!fileOf.has(m[1])) fileOf.set(m[1], file);
     }
-  });
+  }
+  if (missingBoxes > 0) {
+    console.warn(`⚠️ ${missingBoxes} boxed insets are not downloaded yet: run the download command again to fetch them.`);
+  }
   return { state, units, fileOf };
 }
 
@@ -179,6 +209,41 @@ async function toXhtml(
             const body = doc.body;
             body.querySelectorAll("script, style, link, iframe, object, embed, audio, video, button, input, select, textarea, form, noscript")
               .forEach((e) => e.remove());
+            // Boxed insets: replace the title-only placeholder with the full box
+            const boxIdOf = (el: Element) => {
+              const target = (el.getAttribute("onclick") || "").match(/gotourl\('([^']+)'\)/i)?.[1];
+              return target ? target.split("/").pop() || "" : el.id;
+            };
+            const sources = new Map<string, Element>();
+            body.querySelectorAll(".pc-box-source").forEach((src) => {
+              sources.set(src.getAttribute("data-box-id") || "", src);
+              src.remove();
+            });
+            body.querySelectorAll(".highlight-box").forEach((ph) => {
+              const src = sources.get(boxIdOf(ph));
+              if (!src) {
+                ph.querySelectorAll(".highlight-box-action").forEach((e) => e.remove());
+                return;
+              }
+              const inner = src.querySelector(".standalone-box") || src.querySelector("#full-text-inner-container") || src;
+              const aside = doc.createElement("aside");
+              aside.className = "highlight-box";
+              if (ph.id) aside.id = ph.id;
+              while (inner.firstChild) aside.appendChild(inner.firstChild);
+              ph.replaceWith(aside);
+            });
+            body.querySelectorAll(".end-of-page, .aside-clear, .highlight-box-action").forEach((e) => e.remove());
+
+            // Cross-references are written as onclick="gotoiddocbook('_12_1625')":
+            // turn them into real links before event attributes are dropped
+            body.querySelectorAll("a[onclick]").forEach((a) => {
+              const js = a.getAttribute("onclick") || "";
+              const id =
+                js.match(/gotoiddocbook\('([^']+)'\)/i)?.[1] ||
+                js.match(/gotourl\('([^']+)'\)/i)?.[1]?.split("/").pop();
+              if (id) a.setAttribute("href", `#${id}`);
+            });
+
             body.querySelectorAll('.glossary-popup, [class*="glossary-popup"]').forEach((p) => {
               const text = (p.textContent || "").replace(/Vai al Glossario/g, "").trim();
               p.replaceWith(doc.createTextNode(text));
