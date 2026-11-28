@@ -8,6 +8,7 @@ import type { Browser } from "puppeteer";
 import * as fs from "fs";
 import * as path from "path";
 import JSZip from "jszip";
+import { PDFDocument } from "pdf-lib";
 import { BookState, TocNode, Unit, loadState, loadUnit } from "./book-api";
 import { launchBrowser, positionalArgs } from "./downloader";
 
@@ -85,6 +86,24 @@ function safeFileName(title: string): string {
       .replace(/\s+/g, " ")
       .slice(0, 100) || "book"
   );
+}
+
+/**
+ * Output file name: title plus the authors' surnames, e.g.
+ * "Grammatica italiana - Serianni Castelvecchi" from "Serianni L., Castelvecchi A.".
+ */
+function outputBaseName(title: string, author?: string): string {
+  const surnames = (author ?? "")
+    .split(",")
+    .map((name) =>
+      name
+        .trim()
+        .split(/\s+/)
+        .filter((w) => w && !/^[A-ZÀ-Ý]\.$/.test(w)) // drop initials like "L."
+        .join(" ")
+    )
+    .filter(Boolean);
+  return safeFileName(surnames.length ? `${title} - ${surnames.join(" ")}` : title);
 }
 
 function tocText(n: TocNode): string {
@@ -195,9 +214,12 @@ async function toXhtml(
                 a.removeAttribute("target");
               }
             });
-            // Empty containers the reader fills with the user's own notes
+            // Every section ends with a "Note" container, usually just the
+            // heading: keep it only if there is something besides headings
             body.querySelectorAll(".note-container").forEach((n) => {
-              if (!(n.textContent || "").trim() && !n.querySelector("img")) n.remove();
+              const content = n.cloneNode(true) as Element;
+              content.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach((h) => h.remove());
+              if (!(content.textContent || "").trim() && !content.querySelector("img")) n.remove();
             });
             body.querySelectorAll('span[id^="beginpage_"]').forEach((s) => {
               s.setAttribute("role", "doc-pagebreak");
@@ -331,7 +353,7 @@ ${body}
 </package>`
   );
 
-  const out = path.join(bookDir, `${safeFileName(state.title)}.epub`);
+  const out = path.join(bookDir, `${outputBaseName(state.title, state.author)}.epub`);
   const buf = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 9 }, mimeType: "application/epub+zip" });
   fs.writeFileSync(out, buf);
   console.log(`✓ EPUB saved: ${out}`);
@@ -341,6 +363,15 @@ ${body}
 // ---------------------------------------------------------------------------
 // PDF (one file for the whole book, with bookmarks from the headings)
 // ---------------------------------------------------------------------------
+
+/** Chrome only fills in the PDF title (from <title>), so add author and language. */
+async function setPdfMetadata(file: string, state: BookState): Promise<void> {
+  const pdf = await PDFDocument.load(fs.readFileSync(file), { updateMetadata: false });
+  pdf.setTitle(state.title, { showInWindowTitleBar: true });
+  if (state.author) pdf.setAuthor(state.author);
+  pdf.setLanguage("it");
+  fs.writeFileSync(file, await pdf.save());
+}
 
 export async function buildPdf(browser: Browser, bookDir: string): Promise<string> {
   const { state, units, fileOf } = prepare(bookDir);
@@ -378,7 +409,7 @@ ${bodies.map((b, i) => `<div class="unit" data-unit="${i}">${b}</div>`).join("\n
   const page = await browser.newPage();
   try {
     await page.goto(`file://${path.resolve(htmlPath)}`, { waitUntil: "load", timeout: 0 });
-    const out = path.join(bookDir, `${safeFileName(state.title)}.pdf`);
+    const out = path.join(bookDir, `${outputBaseName(state.title, state.author)}.pdf`);
     await page.pdf({
       path: `${out}.part`,
       format: "A4",
@@ -392,6 +423,7 @@ ${bodies.map((b, i) => `<div class="unit" data-unit="${i}">${b}</div>`).join("\n
       tagged: true,
       timeout: 0,
     });
+    await setPdfMetadata(`${out}.part`, state);
     fs.renameSync(`${out}.part`, out);
     console.log(`✓ PDF saved: ${out}`);
     return out;

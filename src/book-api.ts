@@ -166,6 +166,40 @@ function decodeEntities(s: string): string {
     .replace(/&gt;/g, ">");
 }
 
+/** Titles the site uses for its own pages, never a real book title. */
+const GENERIC_TITLE = /^pandora\s*campus/i;
+
+/**
+ * Title and authors of a book. The reader page's <title> is always
+ * "Pandoracampus Reader", so read the book's home page (/doi/<doi>), whose
+ * <title> is "<Book title> - Home libro" and whose first "ul.authors" list
+ * holds the authors ("Serianni L.", "Castelvecchi A."). Falls back to the DOI.
+ */
+async function fetchBookMeta(page: Page, doi: string): Promise<{ title: string; author?: string }> {
+  let title = doi;
+  let author: string | undefined;
+  try {
+    const { text } = await rawGet(page, `${BASE_URL}/doi/${doi}`);
+    const heading = text.match(/<h2[^>]*class="title"[^>]*>([^<]+)</i)?.[1];
+    const head = text.match(/<title>([^<]+)<\/title>/i)?.[1]?.replace(/\s+-\s+Home libro\s*$/i, "");
+    const t = [heading, head]
+      .map((s) => s && decodeEntities(s.replace(/\s+/g, " ").trim()))
+      .find((s) => s && !GENERIC_TITLE.test(s));
+    if (t) title = t;
+
+    const list = text.match(/<ul class="authors">([\s\S]*?)<\/ul>/i)?.[1];
+    if (list) {
+      const names = Array.from(list.matchAll(/<li>([\s\S]*?)<\/li>/gi))
+        .map((m) => decodeEntities(m[1].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim()))
+        .filter(Boolean);
+      if (names.length) author = names.join(", ");
+    }
+  } catch {
+    // not essential
+  }
+  return { title, author };
+}
+
 /** Parse a reader link: https://www.pandoracampus.it/doi/10.979.1255/970408/_12_2127 */
 export function parseBookUrl(url: string): { doi: string; id?: string } | null {
   const m = url.match(/\/doi\/([\d.]+\/[^/?#]+)(?:\/([^/?#]+))?/);
@@ -233,19 +267,8 @@ export async function downloadBook(
     const toc: TocNode[] = Array.isArray(tocJson?.values) ? tocJson.values : [];
     console.log(`✓ Table of contents: ${flattenToc(toc).length} entries`);
 
-    // Title (and author, if present) from the reader page's HTML head
-    let title = doi;
-    let author: string | undefined;
-    try {
-      const { text } = await rawGet(page, `${BASE_URL}/doi/${doi}/${probe.idDocbook}`);
-      const t = text.match(/<title>([^<]+)<\/title>/i)?.[1];
-      if (t) title = decodeEntities(t.split("|")[0].trim());
-      const a =
-        text.match(/<meta[^>]+name="(?:author|citation_author|dc\.creator)"[^>]+content="([^"]+)"/i)?.[1];
-      if (a) author = decodeEntities(a.trim());
-    } catch {
-      // not essential
-    }
+    const { title, author } = await fetchBookMeta(page, doi);
+    console.log(`✓ Book: "${title}"${author ? ` by ${author}` : ""}`);
 
     state = {
       doi,
@@ -260,10 +283,21 @@ export async function downloadBook(
       updatedAt: "",
     };
     saveState(bookDir, state);
-  } else if (state.complete) {
+  } else if (GENERIC_TITLE.test(state.title) || state.title === state.doi) {
+    // Saved by an older version that took the reader's generic page title
+    const meta = await fetchBookMeta(page, state.doi);
+    if (meta.title !== state.doi) {
+      console.log(`✓ Fixed saved title: "${state.title}" → "${meta.title}"`);
+      state.title = meta.title;
+      state.author = meta.author ?? state.author;
+      saveState(bookDir, state);
+    }
+  }
+
+  if (state.complete) {
     console.log(`⏭️  "${state.title}" is already fully downloaded (use --force to download it again)`);
     return { bookDir, state };
-  } else {
+  } else if (state.order.length > 0) {
     console.log(`↻ Resuming "${state.title}" from section ${state.order.length + 1}`);
   }
 

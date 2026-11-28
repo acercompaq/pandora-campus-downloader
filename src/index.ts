@@ -95,9 +95,19 @@ async function performLogin(page: Page): Promise<void> {
     await page.waitForSelector("#mainLogindialogjsonform-dorestlogin");
     await page.click("#mainLogindialogjsonform-dorestlogin");
 
-    // Wait for navigation after login
+    // Wait for the redirect into the logged-in area. Checking the URL (instead
+    // of waitForNavigation after the click) avoids missing a fast redirect.
     console.log("Waiting for login to complete...");
-    await page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 30000 });
+    await page
+      .waitForFunction(() => location.pathname.startsWith("/pandora/"), {
+        timeout: 30000,
+        polling: 250,
+      })
+      .catch(() => {
+        throw new Error(
+          `Login did not complete (still on ${page.url()}). Check the credentials in src/config.ts.`
+        );
+      });
 
     console.log("Login completed successfully!");
   }
