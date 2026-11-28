@@ -4,6 +4,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { checkDownloadStatus, getFailedItems } from "./check-downloads";
 import { mergeChapterPDFs } from "./merge-chapters";
+import { downloadBook, parseBookUrl } from "./book-api";
+import { exportBook, formatsFromArgs } from "./export-book";
 import {
   TocItem,
   downloadSections,
@@ -22,7 +24,18 @@ async function loginToPandoraCampus(): Promise<{ browser: Browser; page: Page }>
     // Reuse the tab Chrome opens at startup instead of adding another one
     const page = (await browser.pages())[0] ?? (await browser.newPage());
     await preparePage(page);
+    await performLogin(page);
+    return { browser, page };
+  } catch (error) {
+    console.error("Error during login process:", error);
+    await browser.close();
+    throw error;
+  }
+}
 
+/** Fill in the login form on the given tab. */
+async function performLogin(page: Page): Promise<void> {
+  {
     // Navigate to Pandora Campus
     console.log("Navigating to https://www.pandoracampus.it/");
     await page.goto("https://www.pandoracampus.it/", {
@@ -87,13 +100,6 @@ async function loginToPandoraCampus(): Promise<{ browser: Browser; page: Page }>
     await page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 30000 });
 
     console.log("Login completed successfully!");
-    console.log("Current URL:", page.url());
-
-    return { browser, page };
-  } catch (error) {
-    console.error("Error during login process:", error);
-    await browser.close();
-    throw error;
   }
 }
 
@@ -451,11 +457,26 @@ export async function retryFailedDownloads(
 }
 
 // Main function
+/** Find the reader link of the first book in "I miei libri". */
+async function firstBookLink(page: Page): Promise<string> {
+  console.log("Looking for the first book in My Books...");
+  await page.goto("https://www.pandoracampus.it/pandora/mybooks", { waitUntil: "domcontentloaded" });
+  const href = await page
+    .waitForSelector("a.btn.read", { timeout: 15000 })
+    .then((el) => el?.evaluate((a) => (a as HTMLAnchorElement).href))
+    .catch(() => null);
+  if (!href) {
+    throw new Error('No books found in My Books (no "Leggi" button). Pass a book link instead: npm run dev -- <book-url>');
+  }
+  return href;
+}
+
 async function main(): Promise<void> {
   let browser: Browser | null = null;
 
   // Optional book link, e.g. https://www.pandoracampus.it/doi/10.978.8815/415073/_11_9
-  // Flags: --show (visible browser), --concurrency N, --attempts N, --force
+  // Flags: --format epub|pdf|both, --show, --force, --attempts N,
+  //        --legacy (old reader-scraping mode, with --concurrency N)
   const bookUrl = positionalArgs()[0];
   if (bookUrl && !/^https?:\/\/[^/]*pandoracampus\.it\/doi\//.test(bookUrl)) {
     console.error(
@@ -464,17 +485,35 @@ async function main(): Promise<void> {
     );
     process.exit(1);
   }
+  const legacy = process.argv.includes("--legacy");
+  const formats = formatsFromArgs();
 
   try {
     // Login first
     const { browser: loginBrowser, page } = await loginToPandoraCampus();
     browser = loginBrowser;
 
-    // After successful login, open the given book or the first one in My Books
-    await navigateToMyBooksAndRead(page, undefined, bookUrl);
+    if (legacy) {
+      // Old mode: open the reader for every table-of-contents entry
+      await navigateToMyBooksAndRead(page, undefined, bookUrl);
+      return;
+    }
+
+    const link = bookUrl || (await firstBookLink(page));
+    const parsed = parseBookUrl(link);
+    if (!parsed) throw new Error(`Could not read the book id from ${link}`);
+
+    const started = Date.now();
+    const { bookDir } = await downloadBook(page, parsed.doi, parsed.id, async () => {
+      await performLogin(page);
+      return page;
+    });
+    console.log(`Download finished in ${((Date.now() - started) / 60000).toFixed(1)} min`);
+
+    await exportBook(loginBrowser, bookDir, formats);
   } catch (error) {
     console.error("Failed to execute automation:", error);
-    process.exit(1);
+    process.exitCode = 1;
   } finally {
     if (browser) {
       await browser.close();

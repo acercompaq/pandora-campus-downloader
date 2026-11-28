@@ -49,7 +49,7 @@ export function positionalArgs(): string[] {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a.startsWith("--")) {
-      if (["--concurrency", "--attempts"].includes(a)) i++; // skip its value
+      if (["--concurrency", "--attempts", "--format"].includes(a)) i++; // skip its value
       continue;
     }
     out.push(a);
@@ -109,6 +109,9 @@ export async function preparePage(page: Page): Promise<void> {
       "*.mp4*",
       "*.webm*",
       "*.mp3*",
+      // The reader pre-loads text-to-speech audio we never use
+      "*Texttospeechoperation/getaudio*",
+      "*texttospeechoperation/getaudio*",
     ],
   });
 }
