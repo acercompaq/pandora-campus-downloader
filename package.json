@@ -11,6 +11,7 @@
     "merge": "ts-node src/merge-chapters.ts",
     "retry": "ts-node src/retry.ts",
     "cleanup": "ts-node src/cleanup-files.ts",
+    "export": "ts-node src/export-book.ts",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
@@ -23,6 +24,7 @@
     "typescript": "^5.0.0"
   },
   "dependencies": {
+    "jszip": "^3.10.1",
     "pdf-lib": "^1.17.1",
     "puppeteer": "^24.25.0"
   }

@@ -1,10 +1,11 @@
 import { retryFailedDownloads } from "./index";
+import { positionalArgs } from "./downloader";
 import * as path from "path";
 import * as fs from "fs";
 
 // CLI usage for retry
-const firstArg = process.argv[2];
-const secondArg = process.argv[3];
+// Flags like --show or --concurrency N are allowed and ignored here
+const [firstArg, secondArg] = positionalArgs();
 
 if (!firstArg) {
   console.error(

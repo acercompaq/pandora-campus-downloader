@@ -37,38 +37,74 @@ Follow these steps to download and process a complete book:
 ### Step 1: Download the Book
 
 ```bash
-npm run dev
+npm run dev -- "https://www.pandoracampus.it/doi/10.979.1255/970408/_12_2127"
 ```
+
+Pass the link you get when you open the book in the reader (it must include the
+section id at the end). Without a link, the first book in "I miei libri" is used.
 
 This will:
 
-- Log into Pandora Campus automatically
-- Navigate to your books library
-- Download the first available book as individual PDF pages
-- Create a structured directory in `downloads/`
-- Generate metadata files for tracking
+- Log in with a hidden Chrome window
+- Fetch the book's table of contents and each section's text through the same
+  JSON requests the online reader uses, one small request per section,
+  following the "next section" chain (no reader page is opened per section,
+  and no section is fetched twice)
+- Save everything in `downloads/<book>/` (`book.json`, `units/`, `images/`)
+- Build an **EPUB** (with the real table of contents and images) and a single
+  **PDF** of the whole book (with bookmarks and page numbers)
 
-To download a specific book (or if your library shows no books), pass the book's reader link:
+**Options** (add them after the link):
+
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `--format epub,pdf,latex\|both\|all` | both | Which files to build (`both` = epub+pdf, `all` adds LaTeX) |
+| `--no-compile` | off | With `latex`: write the `.tex` only, don't run a TeX compiler |
+| `--page-size A4\|A5\|B5\|15x21cm\|150x210mm` | A4 | PDF page size, e.g. the printed book's own size |
+| `--pdf-layout print\|flow` | print | `print`: one PDF page per printed page, breaking where the printed book does, with the text size adjusted to fit and the printed page number (also as PDF page label). `flow`: continuous text |
+| `--show` | off | Show the Chrome window |
+| `--attempts N` | 4 | Attempts per request before giving up (pauses of 2s, 4s, 8s...); logs in again if the session expired |
+| `--force` | off | Download the book again from scratch |
+| `--legacy` | off | Old mode: open the reader for every table-of-contents entry and print each one to PDF (see below) |
+
+**Resuming:** if a run stops, run the same command again: it continues from the
+last saved section.
+
+**LaTeX:** `--format latex` writes `downloads/<book>/latex/<title>.tex`. All styling
+lives in the preamble, one macro or environment per publisher class
+(`\pcenfasi` for italics, `pcnota` for side notes, `pcriquadro` for the
+"Dubbi grammaticali" boxes, `pctabella` for tables, `\pctitoletto`, ...), so
+it can be restyled in one place. Each printed page is a `pcpagina`
+environment with the printed number (set `\pcstampafalse` in the preamble
+for flowing text); `--page-size` sets the paper. If `latexmk`, `lualatex`,
+`xelatex` or `pdflatex` is installed the PDF is compiled too (LuaLaTeX is
+preferred: it borrows missing phonetic symbols from other installed fonts).
+
+**Rebuilding the EPUB/PDF** (no login needed, uses the saved files):
 
 ```bash
-npm run dev -- "https://www.pandoracampus.it/doi/10.978.8815/415073/_11_9"
+npm run export -- downloads/10_979_1255_970408 --format epub
 ```
-
-This skips the books library and opens the book directly.
 
 **Output Structure:**
 
 ```
 downloads/
-└── 10_978_8815_415073/          # Book directory (DOI-based)
-    ├── metadata.json            # Book metadata and table of contents
-    ├── page_001_chapter1.pdf    # Individual page PDFs
-    ├── page_002_section1.pdf
-    ├── ...
-    └── page_XXX_conclusion.pdf
+└── 10_979_1255_970408/
+    ├── book.json             # Title, table of contents, reading order, progress
+    ├── units/                # One JSON per section, with its HTML
+    ├── images/
+    ├── Grammatica italiana.epub
+    └── Grammatica italiana.pdf
 ```
 
-### Step 2: Check Download Status
+### Legacy mode
+
+`--legacy` keeps the previous behaviour (one PDF per table-of-contents entry,
+then merged per chapter). It accepts `--concurrency N` (default 2) and is what
+Steps 2 to 4 below refer to.
+
+### Step 2 (legacy mode): Check Download Status
 
 ```bash
 npm run check downloads/10_978_8815_415073
@@ -94,7 +130,7 @@ Failed pages:
   - Page 28: chapter4_intro - "Implementation Details"
 ```
 
-### Step 3: Retry Failed Downloads (Repeat as Needed)
+### Step 3 (legacy mode): Retry Failed Downloads (Repeat as Needed)
 
 ```bash
 npm run retry downloads/10_978_8815_415073
@@ -121,7 +157,7 @@ This will:
 
 **Repeat this step until all pages are successfully downloaded.**
 
-### Step 4: Merge into Organized Chapters
+### Step 4 (legacy mode): Merge into Organized Chapters
 
 ```bash
 npm run merge downloads/10_978_8815_415073
@@ -151,6 +187,7 @@ downloads/10_978_8815_415073/
 ## Available Scripts
 
 - `npm run dev` - Start the main download process
+- `npm run export <directory>` - Rebuild the EPUB/PDF from a downloaded book
 - `npm run check <directory>` - Verify download completeness
 - `npm run retry <directory-or-doi>` - Retry failed downloads
 - `npm run merge <directory>` - Merge pages into chapters
@@ -231,8 +268,8 @@ npm run merge downloads/10_978_8815_415073
 
 **Browser Issues:**
 
-- The browser runs in non-headless mode by default for debugging
-- Close any existing browser instances before running
+- The browser is hidden by default; pass `--show` to watch it while debugging
+- If the PC is slow or sections time out, lower `--concurrency` to 1
 - Update Puppeteer if compatibility issues occur
 
 ### Error Recovery
