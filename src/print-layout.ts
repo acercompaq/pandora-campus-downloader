@@ -94,17 +94,13 @@ h1, h2, h3, h4, .like-h1, .like-h2 { margin-top: 0.8em; }
 }
 
 /**
- * Runs in the browser. Splits #book into pages at the page markers, wraps
- * each in a fixed-size .pp box and picks a font size so the text fits.
- * Returns the printed label of every PDF page, in order.
+ * Runs in the browser (injected with injectSplitter). Splits root into the
+ * printed book's pages: at the publisher's page markers
+ * (<span id="beginpage_89">, "beginpage_r9" for roman front-matter pages)
+ * and at section starts whose first page has no marker. Returns the pages in
+ * order; the first one (label "") holds anything before the first marker.
  */
-export function layoutPrintedPages(opts: { title: string; author?: string; minPt: number; maxPt: number }): {
-  labels: string[];
-  scaled: number;
-  baseFontPt: number;
-} {
-  const root = document.getElementById("book")!;
-
+export function splitPrintedPages(root: HTMLElement): { label: string; content: HTMLElement }[] {
   const toRoman = (n: number) => {
     const map: [number, string][] = [[1000, "m"], [900, "cm"], [500, "d"], [400, "cd"], [100, "c"], [90, "xc"], [50, "l"], [40, "xl"], [10, "x"], [9, "ix"], [5, "v"], [4, "iv"], [1, "i"]];
     let out = "";
@@ -173,6 +169,28 @@ export function layoutPrintedPages(opts: { title: string; author?: string; minPt
   }
   pieces.unshift({ label: "", content: root }); // anything before the first marker
   root.removeAttribute("id");
+
+  return pieces;
+}
+
+/** Make splitPrintedPages available to code running in the page. */
+export async function injectSplitter(page: { addScriptTag(o: { content: string }): Promise<unknown> }): Promise<void> {
+  await page.addScriptTag({ content: `window.__pcSplitPages = ${splitPrintedPages.toString()};` });
+}
+
+/**
+ * Runs in the browser. Splits #book into pages at the page markers, wraps
+ * each in a fixed-size .pp box and picks a font size so the text fits.
+ * Returns the printed label of every PDF page, in order.
+ */
+export function layoutPrintedPages(opts: { title: string; author?: string; minPt: number; maxPt: number }): {
+  labels: string[];
+  scaled: number;
+  baseFontPt: number;
+} {
+  const root = document.getElementById("book")!;
+
+  const pieces: { label: string; content: HTMLElement }[] = (window as any).__pcSplitPages(root);
 
   // 3. One fixed-size box per page
   const hasContent = (el: Element) =>

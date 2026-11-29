@@ -58,7 +58,8 @@ This will:
 
 | Flag | Default | What it does |
 | --- | --- | --- |
-| `--format epub\|pdf\|both` | both | Which files to build |
+| `--format epub,pdf,latex\|both\|all` | both | Which files to build (`both` = epub+pdf, `all` adds LaTeX) |
+| `--no-compile` | off | With `latex`: write the `.tex` only, don't run a TeX compiler |
 | `--page-size A4\|A5\|B5\|15x21cm\|150x210mm` | A4 | PDF page size, e.g. the printed book's own size |
 | `--pdf-layout print\|flow` | print | `print`: one PDF page per printed page, breaking where the printed book does, with the text size adjusted to fit and the printed page number (also as PDF page label). `flow`: continuous text |
 | `--show` | off | Show the Chrome window |
@@ -68,6 +69,16 @@ This will:
 
 **Resuming:** if a run stops, run the same command again: it continues from the
 last saved section.
+
+**LaTeX:** `--format latex` writes `downloads/<book>/latex/<title>.tex`. All styling
+lives in the preamble, one macro or environment per publisher class
+(`\pcenfasi` for italics, `pcnota` for side notes, `pcriquadro` for the
+"Dubbi grammaticali" boxes, `pctabella` for tables, `\pctitoletto`, ...), so
+it can be restyled in one place. Each printed page is a `pcpagina`
+environment with the printed number (set `\pcstampafalse` in the preamble
+for flowing text); `--page-size` sets the paper. If `latexmk`, `lualatex`,
+`xelatex` or `pdflatex` is installed the PDF is compiled too (LuaLaTeX is
+preferred: it borrows missing phonetic symbols from other installed fonts).
 
 **Rebuilding the EPUB/PDF** (no login needed, uses the saved files):
 

@@ -11,19 +11,24 @@ import JSZip from "jszip";
 import { PDFDocument, PDFName, PDFString } from "pdf-lib";
 import { BookState, TocNode, Unit, boxIdsIn, loadState, loadUnit } from "./book-api";
 import { launchBrowser, positionalArgs } from "./downloader";
-import { PageSize, PdfLayout, layoutPrintedPages, pdfOptionsFromArgs, printPagesCss } from "./print-layout";
+import { buildLatex } from "./export-latex";
+import { PageSize, PdfLayout, injectSplitter, layoutPrintedPages, pdfOptionsFromArgs, printPagesCss } from "./print-layout";
 
-export type OutputFormat = "epub" | "pdf";
+export type OutputFormat = "epub" | "pdf" | "latex";
 
 export function formatsFromArgs(): OutputFormat[] {
   const args = process.argv.slice(2);
   const i = args.indexOf("--format");
   const raw = (i !== -1 ? args[i + 1] : args.find((a) => a.startsWith("--format="))?.split("=")[1]) || "both";
   const v = raw.toLowerCase();
-  if (v === "both" || v === "all") return ["epub", "pdf"];
-  const out = v.split(",").filter((f): f is OutputFormat => f === "epub" || f === "pdf");
+  if (v === "both") return ["epub", "pdf"];
+  if (v === "all") return ["epub", "pdf", "latex"];
+  const out = v
+    .split(",")
+    .map((f) => (f === "tex" ? "latex" : f))
+    .filter((f): f is OutputFormat => f === "epub" || f === "pdf" || f === "latex");
   if (out.length === 0) {
-    console.error(`Unknown --format "${raw}". Use epub, pdf or both.`);
+    console.error(`Unknown --format "${raw}". Use epub, pdf, latex (comma-separated), both (epub+pdf) or all.`);
     process.exit(1);
   }
   return out;
@@ -550,6 +555,7 @@ ${bodies.map((b, i) => `<div class="unit" data-unit="${i}">${b}</div>`).join("\n
     let labels: string[] | null = null;
     if (layout === "print") {
       await page.evaluate(() => document.fonts.ready);
+      await injectSplitter(page);
       const res = await page.evaluate(layoutPrintedPages, {
         title: state.title,
         author: state.author,
@@ -591,9 +597,26 @@ ${bodies.map((b, i) => `<div class="unit" data-unit="${i}">${b}</div>`).join("\n
   }
 }
 
+/** LaTeX source (latex/<name>.tex), compiled to PDF when a TeX engine is installed. */
+export async function buildLatexForBook(browser: Browser, bookDir: string, options = pdfOptionsFromArgs()): Promise<string> {
+  const { state, units, fileOf } = prepare(bookDir);
+  const bodies = await toXhtml(browser, units, {
+    imagePrefix: "images/",
+    images: state.images,
+    fileOf: Object.fromEntries(fileOf),
+    singleDocument: true,
+  });
+  return buildLatex(browser, bookDir, state, units, bodies, outputBaseName(state.title, state.author), {
+    printed: options.layout === "print",
+    size: options.size,
+    compile: !process.argv.includes("--no-compile"),
+  });
+}
+
 export async function exportBook(browser: Browser, bookDir: string, formats: OutputFormat[]): Promise<void> {
   if (formats.includes("epub")) await buildEpub(browser, bookDir);
   if (formats.includes("pdf")) await buildPdf(browser, bookDir, pdfOptionsFromArgs());
+  if (formats.includes("latex")) await buildLatexForBook(browser, bookDir);
 }
 
 // CLI: rebuild outputs from an already downloaded book, no login needed
@@ -601,7 +624,7 @@ if (require.main === module) {
   const dir = positionalArgs()[0];
   if (!dir) {
     console.error(
-      "Usage: npm run export -- downloads/<book-folder> [--format epub|pdf|both] [--page-size A4|15x21cm] [--pdf-layout print|flow]"
+      "Usage: npm run export -- downloads/<book-folder> [--format epub,pdf,latex|both|all] [--no-compile] [--page-size A4|15x21cm] [--pdf-layout print|flow]"
     );
     process.exit(1);
   }
