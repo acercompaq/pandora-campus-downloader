@@ -59,6 +59,8 @@ This will:
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `--format epub\|pdf\|both` | both | Which files to build |
+| `--page-size A4\|A5\|B5\|15x21cm\|150x210mm` | A4 | PDF page size, e.g. the printed book's own size |
+| `--pdf-layout print\|flow` | print | `print`: one PDF page per printed page, breaking where the printed book does, with the text size adjusted to fit and the printed page number (also as PDF page label). `flow`: continuous text |
 | `--show` | off | Show the Chrome window |
 | `--attempts N` | 4 | Attempts per request before giving up (pauses of 2s, 4s, 8s...); logs in again if the session expired |
 | `--force` | off | Download the book again from scratch |

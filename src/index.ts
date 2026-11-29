@@ -6,6 +6,7 @@ import { checkDownloadStatus, getFailedItems } from "./check-downloads";
 import { mergeChapterPDFs } from "./merge-chapters";
 import { downloadBook, parseBookUrl } from "./book-api";
 import { exportBook, formatsFromArgs } from "./export-book";
+import { pdfOptionsFromArgs } from "./print-layout";
 import {
   TocItem,
   downloadSections,
@@ -497,6 +498,7 @@ async function main(): Promise<void> {
   }
   const legacy = process.argv.includes("--legacy");
   const formats = formatsFromArgs();
+  if (formats.includes("pdf")) pdfOptionsFromArgs(); // check --page-size before logging in
 
   try {
     // Login first

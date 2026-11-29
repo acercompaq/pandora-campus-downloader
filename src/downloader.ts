@@ -49,7 +49,7 @@ export function positionalArgs(): string[] {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a.startsWith("--")) {
-      if (["--concurrency", "--attempts", "--format"].includes(a)) i++; // skip its value
+      if (["--concurrency", "--attempts", "--format", "--page-size", "--pdf-layout"].includes(a)) i++; // skip its value
       continue;
     }
     out.push(a);

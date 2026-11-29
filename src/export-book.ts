@@ -8,9 +8,10 @@ import type { Browser } from "puppeteer";
 import * as fs from "fs";
 import * as path from "path";
 import JSZip from "jszip";
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument, PDFName, PDFString } from "pdf-lib";
 import { BookState, TocNode, Unit, boxIdsIn, loadState, loadUnit } from "./book-api";
 import { launchBrowser, positionalArgs } from "./downloader";
+import { PageSize, PdfLayout, layoutPrintedPages, pdfOptionsFromArgs, printPagesCss } from "./print-layout";
 
 export type OutputFormat = "epub" | "pdf";
 
@@ -29,7 +30,7 @@ export function formatsFromArgs(): OutputFormat[] {
 }
 
 const BOOK_CSS = `
-body { font-family: Georgia, "Times New Roman", serif; line-height: 1.5; margin: 0 4%; color: #111; }
+body { font-family: Georgia, "Times New Roman", serif; line-height: 1.45; margin: 0 4%; color: #111; }
 h1, h2, h3, h4, h5, h6, .like-h1, .like-h2, .like-h3 {
   font-family: "Helvetica Neue", Arial, sans-serif; line-height: 1.25;
   margin: 1.2em 0 0.5em; font-weight: bold; text-indent: 0; text-align: left;
@@ -38,7 +39,12 @@ h1, .like-h1 { font-size: 1.6em; }
 h2, .like-h2 { font-size: 1.35em; }
 h3, .like-h3 { font-size: 1.15em; }
 h4, h5, h6 { font-size: 1em; }
-p { margin: 0 0 0.6em; text-align: justify; }
+p { margin: 0; text-indent: 1.2em; text-align: justify; hyphens: auto; -webkit-hyphens: auto; }
+header + p, .titoletto + p, h1 + p, h2 + p, h3 + p, h4 + p, td p, th p, li p, .testobox, .tabellacorpo, .tabellatestatina { text-indent: 0; }
+/* Paragraph numbers, bold at the start of the paragraph as in print */
+section.sect2 > header { margin: 0.5em 0 0; }
+.pnum { float: left; font-weight: bold; margin-right: 0.35em; }
+h4.titoletto, h3.titoletto { font-family: Georgia, "Times New Roman", serif; font-style: italic; font-weight: normal; font-size: 1.2em; margin: 1em 0 0.4em; }
 /* Classes used by the publisher's markup (styles match the online reader) */
 .emphatize { font-style: italic; }
 .maiuscoletto { text-transform: uppercase; font-size: 0.9em; }
@@ -233,6 +239,32 @@ async function toXhtml(
               ph.replaceWith(aside);
             });
             body.querySelectorAll(".end-of-page, .aside-clear, .highlight-box-action").forEach((e) => e.remove());
+            body.querySelectorAll(".like-h2").forEach((e) => {
+              if (!(e.textContent || "").trim() && !e.querySelector("img")) e.remove();
+            });
+
+            // Numbered paragraphs: the reader shows "24." as a big heading, the
+            // printed book as a bold number at the start of the paragraph.
+            // "Varianti libere e combinatorie - 4." is a subheading plus number.
+            body.querySelectorAll("section.sect2 > header h3.like-h1, section.sect2 > header h3").forEach((h) => {
+              const text = (h.textContent || "").replace(/\s+/g, " ").trim();
+              const m = text.match(/^(?:(.*\S)\s+-\s+)?(\d+[a-z]?\.)$/i);
+              if (!m) {
+                h.classList.add("titoletto");
+                return;
+              }
+              const num = doc.createElement("span");
+              num.className = "pnum";
+              if (h.id) num.id = h.id;
+              num.textContent = m[2];
+              if (m[1]) {
+                const sub = doc.createElement("h4");
+                sub.className = "titoletto";
+                sub.textContent = m[1];
+                h.before(sub);
+              }
+              h.replaceWith(num);
+            });
 
             // Cross-references are written as onclick="gotoiddocbook('_12_1625')":
             // turn them into real links before event attributes are dropped
@@ -438,9 +470,34 @@ async function setPdfMetadata(file: string, state: BookState): Promise<void> {
   fs.writeFileSync(file, await pdf.save());
 }
 
-export async function buildPdf(browser: Browser, bookDir: string): Promise<string> {
+/** Give every PDF page the printed book's page number as its label (ix, 14, ...). */
+async function setPageLabels(file: string, labels: string[]): Promise<void> {
+  const pdf = await PDFDocument.load(fs.readFileSync(file), { updateMetadata: false });
+  if (pdf.getPageCount() !== labels.length) {
+    console.warn(`⚠️ ${pdf.getPageCount()} PDF pages but ${labels.length} printed pages: page labels skipped`);
+    return;
+  }
+  const nums: unknown[] = [];
+  labels.forEach((label, i) => {
+    nums.push(i, pdf.context.obj({ P: PDFString.of(label || (i === 0 ? "Copertina" : "-")) }));
+  });
+  pdf.catalog.set(PDFName.of("PageLabels"), pdf.context.obj({ Nums: nums as any }));
+  fs.writeFileSync(file, await pdf.save());
+}
+
+export async function buildPdf(
+  browser: Browser,
+  bookDir: string,
+  options: { layout: PdfLayout; size: PageSize } = { layout: "print", size: { name: "A4", widthMm: 210, heightMm: 297 } }
+): Promise<string> {
   const { state, units, fileOf } = prepare(bookDir);
-  console.log(`📕 Building PDF from ${units.length} sections (this can take a few minutes for long books)...`);
+  const hasMarkers = units.some((u) => /id="beginpage_/.test(u.content));
+  const layout: PdfLayout = options.layout === "print" && !hasMarkers ? "flow" : options.layout;
+  if (layout !== options.layout) console.warn("⚠️ This book has no printed page markers: using the flowing layout.");
+  console.log(
+    `📕 Building PDF from ${units.length} sections, ${layout === "print" ? "one page per printed page" : "flowing text"}, ` +
+      `page size ${options.size.name} (this can take a few minutes for long books)...`
+  );
   const bodies = await toXhtml(browser, units, {
     imagePrefix: "images/",
     images: state.images,
@@ -448,12 +505,25 @@ export async function buildPdf(browser: Browser, bookDir: string): Promise<strin
     singleDocument: true,
   });
 
-  // Top-level TOC entries start on a new page
-  const chapterIds = state.toc.map((n) => tocTarget(n, fileOf)?.id).filter(Boolean) as string[];
-
-  const html = `<!DOCTYPE html>
+  let html: string;
+  if (layout === "print") {
+    // Section starts carry their first printed page, for pages without a marker
+    const content = bodies
+      .map((b, i) => {
+        const page = units[i].beginPage;
+        return (typeof page === "number" && page > 0 ? `<span class="pc-unit-start" data-page="${page}"></span>` : "") + b;
+      })
+      .join("\n");
+    html = `<!DOCTYPE html>
 <html lang="it"><head><meta charset="UTF-8"><title>${esc(state.title)}</title>
-<style>${BOOK_CSS}${PRINT_CSS}</style></head>
+<style>${BOOK_CSS}${printPagesCss(options.size)}</style></head>
+<body><div id="book">${content}</div></body></html>`;
+  } else {
+    // Top-level TOC entries start on a new page
+    const chapterIds = state.toc.map((n) => tocTarget(n, fileOf)?.id).filter(Boolean) as string[];
+    html = `<!DOCTYPE html>
+<html lang="it"><head><meta charset="UTF-8"><title>${esc(state.title)}</title>
+<style>${BOOK_CSS}${PRINT_CSS.replace("size: A4;", `size: ${options.size.widthMm}mm ${options.size.heightMm}mm;`)}</style></head>
 <body>
 <section class="cover"><h1>${esc(state.title)}</h1>${state.author ? `<p>${esc(state.author)}</p>` : ""}</section>
 ${bodies.map((b, i) => `<div class="unit" data-unit="${i}">${b}</div>`).join("\n")}
@@ -467,6 +537,7 @@ ${bodies.map((b, i) => `<div class="unit" data-unit="${i}">${b}</div>`).join("\n
   }
 </script>
 </body></html>`;
+  }
 
   const htmlPath = path.join(bookDir, "print.html");
   fs.writeFileSync(htmlPath, html, "utf8");
@@ -475,20 +546,43 @@ ${bodies.map((b, i) => `<div class="unit" data-unit="${i}">${b}</div>`).join("\n
   try {
     await page.goto(`file://${path.resolve(htmlPath)}`, { waitUntil: "load", timeout: 0 });
     const out = path.join(bookDir, `${outputBaseName(state.title, state.author)}.pdf`);
+
+    let labels: string[] | null = null;
+    if (layout === "print") {
+      await page.evaluate(() => document.fonts.ready);
+      const res = await page.evaluate(layoutPrintedPages, {
+        title: state.title,
+        author: state.author,
+        minPt: 6,
+        maxPt: +Math.min(13, (11 * options.size.widthMm) / 150).toFixed(1),
+      });
+      labels = res.labels;
+      console.log(
+        `   ${labels.length} pages, main text size ${res.baseFontPt.toFixed(1)} pt` +
+          (res.scaled ? `, ${res.scaled} very full pages scaled down` : "")
+      );
+    }
+
     await page.pdf({
       path: `${out}.part`,
-      format: "A4",
+      width: `${options.size.widthMm}mm`,
+      height: `${options.size.heightMm}mm`,
       preferCSSPageSize: true,
       printBackground: true,
-      displayHeaderFooter: true,
-      headerTemplate: "<span></span>",
-      footerTemplate:
-        '<div style="font-size:8px;width:100%;text-align:center;color:#666;"><span class="pageNumber"></span></div>',
+      ...(layout === "print"
+        ? { displayHeaderFooter: false, margin: { top: 0, right: 0, bottom: 0, left: 0 } }
+        : {
+            displayHeaderFooter: true,
+            headerTemplate: "<span></span>",
+            footerTemplate:
+              '<div style="font-size:8px;width:100%;text-align:center;color:#666;"><span class="pageNumber"></span></div>',
+          }),
       outline: true,
       tagged: true,
       timeout: 0,
     });
     await setPdfMetadata(`${out}.part`, state);
+    if (labels) await setPageLabels(`${out}.part`, labels);
     fs.renameSync(`${out}.part`, out);
     console.log(`✓ PDF saved: ${out}`);
     return out;
@@ -499,14 +593,16 @@ ${bodies.map((b, i) => `<div class="unit" data-unit="${i}">${b}</div>`).join("\n
 
 export async function exportBook(browser: Browser, bookDir: string, formats: OutputFormat[]): Promise<void> {
   if (formats.includes("epub")) await buildEpub(browser, bookDir);
-  if (formats.includes("pdf")) await buildPdf(browser, bookDir);
+  if (formats.includes("pdf")) await buildPdf(browser, bookDir, pdfOptionsFromArgs());
 }
 
 // CLI: rebuild outputs from an already downloaded book, no login needed
 if (require.main === module) {
   const dir = positionalArgs()[0];
   if (!dir) {
-    console.error("Usage: npm run export -- downloads/<book-folder> [--format epub|pdf|both]");
+    console.error(
+      "Usage: npm run export -- downloads/<book-folder> [--format epub|pdf|both] [--page-size A4|15x21cm] [--pdf-layout print|flow]"
+    );
     process.exit(1);
   }
   (async () => {
